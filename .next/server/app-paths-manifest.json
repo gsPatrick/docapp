@@ -1,0 +1,7 @@
+{
+  "/documentos/etp/page": "app/documentos/etp/page.js",
+  "/page": "app/page.js",
+  "/admin/prompts/page": "app/admin/prompts/page.js",
+  "/admin/openai/page": "app/admin/openai/page.js",
+  "/admin/usuarios/page": "app/admin/usuarios/page.js"
+}

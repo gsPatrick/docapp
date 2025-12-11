@@ -1,0 +1,18 @@
+{
+  "development": {
+    "username": "postgres",
+    "password": "bb526c6688793e07af10",
+    "database": "docapp",
+    "host": "69.62.99.122",
+    "dialect": "postgres",
+    "port": 5442
+  },
+  "production": {
+    "username": "postgres",
+    "password": "bb526c6688793e07af10",
+    "database": "docapp",
+    "host": "69.62.99.122",
+    "dialect": "postgres",
+    "port": 5442
+  }
+}
