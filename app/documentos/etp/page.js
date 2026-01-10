@@ -57,12 +57,20 @@ export default function CriarETPPage() {
 
       const result = await response.json();
 
+      console.log('📋 Resposta da API DFD:', result);
+      console.log('📋 resumoDFD:', result.resumoDFD);
+      console.log('📋 textoDFD (primeiros 500 chars):', result.textoDFD?.substring(0, 500));
+
       if (!response.ok) {
         throw new Error(result.error || 'Erro ao processar DFD');
       }
 
-      setDfdResumo(result.resumoDFD);
-      setTextoDFD(result.textoDFD);
+      if (!result.textoDFD || result.textoDFD.trim() === '') {
+        console.warn('⚠️ textoDFD veio vazio ou nulo da API!');
+      }
+
+      setDfdResumo(result.resumoDFD || null);
+      setTextoDFD(result.textoDFD || '');
       setBlocosGerados([]);
       setBlocoAtual(1);
       setEtpConsolidado(null);
@@ -520,10 +528,13 @@ export default function CriarETPPage() {
 
                   {dependencia.tipo_conteudo === 'texto' ? (
                     <textarea
-                      value={currentValue.dependencias?.[depKey]?.texto || currentValue.dependencias?.[depKey]?.valor || ''}
-                      onChange={(e) => atualizarValorPergunta(pergunta.id, 'dependencia', {
-                        [depKey]: e.target.value
-                      })}
+                      value={currentValue.dependencias?.[depKey]?.texto ?? currentValue.dependencias?.[depKey]?.valor ?? ''}
+                      onChange={(e) => {
+                        const novoTexto = e.target.value;
+                        atualizarValorPergunta(pergunta.id, 'dependencia', {
+                          [depKey]: { texto: novoTexto }
+                        });
+                      }}
                       placeholder="Digite a justificativa..."
                       className="w-full min-h-[80px] p-3 border border-gray-300 rounded-md resize-vertical focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
                       rows={3}

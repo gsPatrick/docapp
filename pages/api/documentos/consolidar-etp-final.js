@@ -407,6 +407,7 @@ function prepararDadosTemplate(resumoDFD, blocos, numeroETP) {
 }
 
 // NOVA FUNÇÃO: Mapeia todos os blocos com valores do usuário para variáveis do template
+// CORRIGIDO: Itera sobre TODAS as opções possíveis para evitar 'undefined' no DOCX
 function mapBlocosToTemplate(blocos) {
   const resultado = {};
 
@@ -421,7 +422,34 @@ function mapBlocosToTemplate(blocos) {
       const valor = pergunta.value || {};
       const variaveis = pergunta.variaveis_etp || [];
 
-      // 1. Processar valor de texto
+      // PASSO 1: PRÉ-INICIALIZAR todas as variáveis de opções com espaço vazio
+      // Isso garante que opções não selecionadas tenham ' ' ao invés de undefined
+      if (pergunta.opcoes && Array.isArray(pergunta.opcoes)) {
+        pergunta.opcoes.forEach(opcao => {
+          const variavelEtp = opcao.variavel_etp || opcao.variavel;
+          if (variavelEtp) {
+            resultado[variavelEtp] = ' '; // Espaço vazio para não selecionadas
+          }
+        });
+      }
+
+      // PASSO 2: Pré-inicializar variáveis de dependências
+      if (pergunta.dependencias && typeof pergunta.dependencias === 'object') {
+        Object.entries(pergunta.dependencias).forEach(([depKey, defDep]) => {
+          // Inicializar variável ETP da dependência
+          if (defDep.variavel_etp) {
+            resultado[defDep.variavel_etp] = '';
+          }
+          // Inicializar todas as variáveis ETP da dependência
+          if (defDep.variaveis_etp && Array.isArray(defDep.variaveis_etp)) {
+            defDep.variaveis_etp.forEach(v => {
+              resultado[v] = ' '; // Espaço vazio para opções de dependência
+            });
+          }
+        });
+      }
+
+      // PASSO 3: Processar valor de texto
       if (valor.text) {
         // Se há variáveis associadas, usar a primeira para o texto
         if (variaveis.length > 0) {
@@ -431,32 +459,26 @@ function mapBlocosToTemplate(blocos) {
         resultado[`${pergunta.id}_texto`] = valor.text;
       }
 
-      // 2. Processar checkbox (marcação de opção)
-      if (valor.checkbox !== undefined && valor.checkbox !== null) {
+      // PASSO 4: Processar checkbox (marcação de opção)
+      if (valor.checkbox !== undefined && valor.checkbox !== null && valor.checkbox !== '') {
         // Encontrar a opção selecionada
         const opcaoSelecionada = (pergunta.opcoes || []).find(
           op => (op.valor || op) === valor.checkbox
         );
 
-        if (opcaoSelecionada && opcaoSelecionada.variavel_etp) {
-          // Marcar a opção selecionada com 'x'
-          resultado[opcaoSelecionada.variavel_etp] = 'x';
-
-          // Desmarcar outras opções do mesmo grupo
-          (pergunta.opcoes || []).forEach(op => {
-            if (op.variavel_etp && op.variavel_etp !== opcaoSelecionada.variavel_etp) {
-              if (resultado[op.variavel_etp] === undefined) {
-                resultado[op.variavel_etp] = ' ';
-              }
-            }
-          });
+        if (opcaoSelecionada) {
+          const variavelSelecionada = opcaoSelecionada.variavel_etp || opcaoSelecionada.variavel;
+          if (variavelSelecionada) {
+            // Marcar a opção selecionada com 'x'
+            resultado[variavelSelecionada] = 'x';
+          }
         }
 
         // Também mapear o valor textual da seleção
         resultado[`${pergunta.id}_checkbox`] = valor.checkbox;
       }
 
-      // 3. Processar dependências (campos condicionais)
+      // PASSO 5: Processar dependências (campos condicionais)
       if (valor.dependencias && typeof valor.dependencias === 'object') {
         Object.entries(valor.dependencias).forEach(([depKey, depVal]) => {
           // Buscar a definição da dependência na pergunta
@@ -470,21 +492,41 @@ function mapBlocosToTemplate(blocos) {
 
             // Mapear para a variável ETP da dependência
             if (defDependencia.variavel_etp) {
-              resultado[defDependencia.variavel_etp] = textoFinal;
+              resultado[defDependencia.variavel_etp] = textoFinal || '';
             }
 
-            // Se há múltiplas variáveis, mapear a primeira
+            // Se há múltiplas variáveis, processar seleção de radio
             if (defDependencia.variaveis_etp && defDependencia.variaveis_etp.length > 0) {
-              resultado[defDependencia.variaveis_etp[0]] = textoFinal;
+              const valorSelecionado = typeof depVal === 'object' ? depVal?.valor : null;
+
+              // Marcar a opção selecionada com 'x', outras ficam com ' '
+              defDependencia.variaveis_etp.forEach(v => {
+                if (valorSelecionado && v === valorSelecionado) {
+                  resultado[v] = 'x';
+                }
+                // Se não foi inicializado, garantir ' '
+                else if (resultado[v] === undefined) {
+                  resultado[v] = ' ';
+                }
+              });
+
+              // Se há texto associado, criar variável de texto para a dependência
+              if (typeof depVal === 'object' && depVal?.texto) {
+                resultado[`${depKey}_texto`] = depVal.texto;
+                // Também mapear com o primeiro variável_etp se disponível
+                if (defDependencia.variavel_etp_texto) {
+                  resultado[defDependencia.variavel_etp_texto] = depVal.texto;
+                }
+              }
             }
 
             // Também criar chave com ID da dependência
-            resultado[`${pergunta.id}_${depKey}`] = textoFinal;
+            resultado[`${pergunta.id}_${depKey}`] = textoFinal || '';
           }
         });
       }
 
-      // 4. Mapear todas as variáveis declaradas com fallback
+      // PASSO 6: Mapear todas as variáveis declaradas com fallback
       variaveis.forEach(varNome => {
         if (resultado[varNome] === undefined) {
           // Tentar extrair valor de qualquer lugar disponível
@@ -494,7 +536,7 @@ function mapBlocosToTemplate(blocos) {
     });
   });
 
-  // Garantir que não há undefined em nenhum valor
+  // PASSO FINAL: Garantir que não há undefined em nenhum valor
   Object.keys(resultado).forEach(key => {
     if (resultado[key] === undefined || resultado[key] === null) {
       resultado[key] = '';
@@ -502,6 +544,7 @@ function mapBlocosToTemplate(blocos) {
   });
 
   console.log('🔍 Mapeamento de blocos completo:', Object.keys(resultado).length, 'variáveis');
+  console.log('🔍 Amostra de variáveis mapeadas:', Object.entries(resultado).slice(0, 10));
 
   return resultado;
 }

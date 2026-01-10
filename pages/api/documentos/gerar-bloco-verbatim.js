@@ -24,9 +24,21 @@ export default async function handler(req, res) {
 
     const { textoDFD, numeroBloco, resumoDFD, documentosApoio } = req.body;
 
-    if (!textoDFD || !numeroBloco) {
-      return res.status(400).json({ error: 'Texto do DFD e número do bloco são obrigatórios' });
+    // VALIDAÇÃO REFORÇADA: Verificar se textoDFD não está vazio
+    if (!textoDFD || typeof textoDFD !== 'string' || textoDFD.trim() === '') {
+      console.error('❌ textoDFD está vazio ou inválido:', textoDFD);
+      return res.status(400).json({
+        error: 'Texto do DFD é obrigatório e não pode estar vazio',
+        details: 'O conteúdo extraído do DFD deve ser enviado para gerar respostas precisas.'
+      });
     }
+
+    if (!numeroBloco) {
+      return res.status(400).json({ error: 'Número do bloco é obrigatório' });
+    }
+
+    console.log(`📋 textoDFD recebido (primeiros 500 chars):`, textoDFD.substring(0, 500));
+    console.log(`📋 Tamanho do textoDFD:`, textoDFD.length, 'caracteres');
 
     // Obter chave OpenAI
     const apiKey = await getDecryptedOpenAIKey(db);
@@ -45,14 +57,25 @@ export default async function handler(req, res) {
     }
 
     console.log(`🤖 Gerando Bloco ${numeroBloco} com prompt verbatim...`);
-    console.log(`📋 Prompt técnico extraído:`, blocoSection.promptTecnico);
-    console.log(`📋 Prompt de resposta extraído:`, blocoSection.promptResposta);
+    console.log(`📋 Prompt técnico extraído:`, blocoSection.promptTecnico?.substring(0, 200));
+    console.log(`📋 Prompt de resposta extraído:`, blocoSection.promptResposta?.substring(0, 200));
 
-    // Preparar contexto completo
-    let contextoCompleto = `DFD ANALISADO:\n${textoDFD}\n\n`;
-    
+    // Preparar contexto completo com ÊNFASE no uso estrito do DFD
+    let contextoCompleto = `
+=== INSTRUÇÕES CRÍTICAS ===
+BASEIE-SE ESTRITAMENTE NO CONTEXTO DO DFD ABAIXO. 
+SE O DFD MENCIONAR UM VALOR ESPECÍFICO (EX: "12 MESES", "R$ 50.000", DATAS, QUANTIDADES), USE EXATAMENTE ESSE VALOR.
+NÃO INVENTE INFORMAÇÕES. 
+SE NÃO ENCONTRAR A INFORMAÇÃO NO DFD, RESPONDA EXATAMENTE: "Não informado no DFD".
+=== FIM DAS INSTRUÇÕES CRÍTICAS ===
+
+DFD ANALISADO (USE ESTAS INFORMAÇÕES):
+${textoDFD}
+
+`;
+
     if (resumoDFD) {
-      contextoCompleto += `RESUMO DO DFD:\n${JSON.stringify(resumoDFD, null, 2)}\n\n`;
+      contextoCompleto += `RESUMO ESTRUTURADO DO DFD:\n${JSON.stringify(resumoDFD, null, 2)}\n\n`;
     }
 
     if (documentosApoio && documentosApoio.length > 0) {
@@ -62,7 +85,7 @@ export default async function handler(req, res) {
       });
     }
 
-    // Enviar para OpenAI
+    // Enviar para OpenAI com temperatura reduzida para respostas mais determinísticas
     const openaiResponse = await fetch('https://api.openai.com/v1/chat/completions', {
       method: 'POST',
       headers: {
@@ -74,14 +97,21 @@ export default async function handler(req, res) {
         messages: [
           {
             role: 'system',
-            content: 'Você é um especialista em Estudos Técnicos Preliminares (ETP) para contratações públicas brasileiras. Siga exatamente as instruções fornecidas e retorne apenas o JSON solicitado.'
+            content: `Você é um especialista em Estudos Técnicos Preliminares (ETP) para contratações públicas brasileiras. 
+
+REGRAS ABSOLUTAS:
+1. SEMPRE extraia informações do DFD fornecido. NUNCA invente dados.
+2. Se o DFD menciona "12 meses", "24 meses", valores em R$, datas ou quantidades específicas, USE EXATAMENTE esses valores.
+3. Se uma informação NÃO ESTÁ no DFD, responda: "Não informado no DFD".
+4. Siga exatamente as instruções do prompt técnico e retorne apenas o JSON solicitado.
+5. Priorize a precisão sobre a criatividade.`
           },
           {
             role: 'user',
             content: `${blocoSection.promptTecnico}\n\n${blocoSection.promptResposta}\n\n${contextoCompleto}`
           }
         ],
-        temperature: 0.3,
+        temperature: 0.1, // Reduzido de 0.3 para 0.1 para respostas mais determinísticas
         max_tokens: 3000
       })
     });
@@ -100,9 +130,9 @@ export default async function handler(req, res) {
     // Tentar extrair JSON da resposta
     let dadosBloco;
     try {
-      const jsonMatch = rawContent.match(/```json\s*([\s\S]*?)\s*```/) || 
-                       rawContent.match(/{[\s\S]*}/);
-      
+      const jsonMatch = rawContent.match(/```json\s*([\s\S]*?)\s*```/) ||
+        rawContent.match(/{[\s\S]*}/);
+
       if (jsonMatch) {
         const jsonString = jsonMatch[1] || jsonMatch[0];
         dadosBloco = JSON.parse(jsonString);
@@ -116,7 +146,7 @@ export default async function handler(req, res) {
     } catch (parseError) {
       console.error('❌ Erro ao fazer parse do JSON para bloco', numeroBloco, ':', parseError);
       console.log('📄 Resposta completa da IA:', rawContent);
-      
+
       // Fallback: criar estrutura básica
       dadosBloco = createFallbackStructure(numeroBloco);
     }
@@ -141,9 +171,9 @@ export default async function handler(req, res) {
 
   } catch (error) {
     console.error('❌ Erro no processamento do bloco:', error);
-    res.status(500).json({ 
+    res.status(500).json({
       error: 'Erro interno do servidor',
-      details: error.message 
+      details: error.message
     });
   }
 }
@@ -201,15 +231,15 @@ function extractSection(content, startMarker, endMarker) {
 
   const endIndex = content.indexOf(endMarker, startIndex);
   const section = content.substring(startIndex, endIndex === -1 ? content.length : endIndex);
-  
+
   // Remover o marcador inicial e limpar
   let result = section.replace(startMarker, '').trim();
-  
+
   // Se encontrou marcador final, remover também
   if (endIndex !== -1) {
     result = result.replace(endMarker, '').trim();
   }
-  
+
   return result;
 }
 
@@ -271,15 +301,15 @@ function createFallbackStructure(numeroBloco) {
 // Função para criar perguntas estruturadas baseadas no estudo de referência
 function createPerguntasEstruturadas(dadosBloco, numeroBloco) {
   const perguntas = [];
-  
+
   console.log(`📋 Criando perguntas estruturadas para bloco ${numeroBloco}`);
   console.log('📊 Dados do bloco recebidos:', JSON.stringify(dadosBloco, null, 2));
-  
+
   // Para o Bloco 1, usar a nova estrutura se disponível
   if (numeroBloco === 1 && dadosBloco.bloco_1_caracteristicas_contratuais) {
     console.log('🔄 Processando Bloco 1 com nova estrutura');
     const bloco1 = dadosBloco.bloco_1_caracteristicas_contratuais;
-    
+
     if (bloco1.perguntas && Array.isArray(bloco1.perguntas)) {
       bloco1.perguntas.forEach((pergunta, index) => {
         const perguntaEstruturada = {
@@ -296,7 +326,7 @@ function createPerguntasEstruturadas(dadosBloco, numeroBloco) {
             dependencias: {}
           }
         };
-        
+
         // Processar dependências se existirem
         if (pergunta.dependencias) {
           Object.keys(pergunta.dependencias).forEach(depKey => {
@@ -310,20 +340,20 @@ function createPerguntasEstruturadas(dadosBloco, numeroBloco) {
             };
           });
         }
-        
+
         console.log(`   → Pergunta criada (nova estrutura):`, perguntaEstruturada);
         perguntas.push(perguntaEstruturada);
       });
-      
+
       return perguntas.sort((a, b) => a.order - b.order);
     }
   }
-  
+
   // Para o Bloco 2, usar a nova estrutura se disponível
   if (numeroBloco === 2 && dadosBloco.bloco_2_requisitos_tecnicos) {
     console.log('🔄 Processando Bloco 2 com nova estrutura');
     const bloco2 = dadosBloco.bloco_2_requisitos_tecnicos;
-    
+
     if (bloco2.perguntas && Array.isArray(bloco2.perguntas)) {
       bloco2.perguntas.forEach((pergunta, index) => {
         const perguntaEstruturada = {
@@ -340,7 +370,7 @@ function createPerguntasEstruturadas(dadosBloco, numeroBloco) {
             dependencias: {}
           }
         };
-        
+
         // Processar dependências se existirem
         if (pergunta.dependencias) {
           Object.keys(pergunta.dependencias).forEach(depKey => {
@@ -354,20 +384,20 @@ function createPerguntasEstruturadas(dadosBloco, numeroBloco) {
             };
           });
         }
-        
+
         console.log(`   → Pergunta criada (nova estrutura):`, perguntaEstruturada);
         perguntas.push(perguntaEstruturada);
       });
-      
+
       return perguntas.sort((a, b) => a.order - b.order);
     }
   }
-  
+
   // Para o Bloco 3, usar a nova estrutura se disponível
   if (numeroBloco === 3 && dadosBloco.bloco_3_dimensionamento_quantitativo) {
     console.log('🔄 Processando Bloco 3 com nova estrutura');
     const bloco3 = dadosBloco.bloco_3_dimensionamento_quantitativo;
-    
+
     if (bloco3.perguntas && Array.isArray(bloco3.perguntas)) {
       bloco3.perguntas.forEach((pergunta, index) => {
         const perguntaEstruturada = {
@@ -384,7 +414,7 @@ function createPerguntasEstruturadas(dadosBloco, numeroBloco) {
             dependencias: {}
           }
         };
-        
+
         // Processar dependências se existirem
         if (pergunta.dependencias) {
           Object.keys(pergunta.dependencias).forEach(depKey => {
@@ -398,20 +428,20 @@ function createPerguntasEstruturadas(dadosBloco, numeroBloco) {
             };
           });
         }
-        
+
         console.log(`   → Pergunta criada (nova estrutura):`, perguntaEstruturada);
         perguntas.push(perguntaEstruturada);
       });
-      
+
       return perguntas.sort((a, b) => a.order - b.order);
     }
   }
-  
+
   // Para o Bloco 4, usar a nova estrutura se disponível
   if (numeroBloco === 4 && dadosBloco.bloco_4_analise_mercado) {
     console.log('🔄 Processando Bloco 4 com nova estrutura');
     const bloco4 = dadosBloco.bloco_4_analise_mercado;
-    
+
     if (bloco4.perguntas && Array.isArray(bloco4.perguntas)) {
       bloco4.perguntas.forEach((pergunta, index) => {
         const perguntaEstruturada = {
@@ -428,7 +458,7 @@ function createPerguntasEstruturadas(dadosBloco, numeroBloco) {
             dependencias: {}
           }
         };
-        
+
         // Processar dependências se existirem
         if (pergunta.dependencias) {
           Object.keys(pergunta.dependencias).forEach(depKey => {
@@ -442,20 +472,20 @@ function createPerguntasEstruturadas(dadosBloco, numeroBloco) {
             };
           });
         }
-        
+
         console.log(`   → Pergunta criada (nova estrutura):`, perguntaEstruturada);
         perguntas.push(perguntaEstruturada);
       });
-      
+
       return perguntas.sort((a, b) => a.order - b.order);
     }
   }
-  
+
   // Para o Bloco 5, usar a nova estrutura se disponível
   if (numeroBloco === 5 && dadosBloco.bloco_5_solucao_tecnica) {
     console.log('🔄 Processando Bloco 5 com nova estrutura');
     const bloco5 = dadosBloco.bloco_5_solucao_tecnica;
-    
+
     if (bloco5.perguntas && Array.isArray(bloco5.perguntas)) {
       bloco5.perguntas.forEach((pergunta, index) => {
         const perguntaEstruturada = {
@@ -472,7 +502,7 @@ function createPerguntasEstruturadas(dadosBloco, numeroBloco) {
             dependencias: {}
           }
         };
-        
+
         // Processar dependências se existirem
         if (pergunta.dependencias) {
           Object.keys(pergunta.dependencias).forEach(depKey => {
@@ -486,20 +516,20 @@ function createPerguntasEstruturadas(dadosBloco, numeroBloco) {
             };
           });
         }
-        
+
         console.log(`   → Pergunta criada (nova estrutura):`, perguntaEstruturada);
         perguntas.push(perguntaEstruturada);
       });
-      
+
       return perguntas.sort((a, b) => a.order - b.order);
     }
   }
-  
+
   // Para o Bloco 6, usar a nova estrutura se disponível
   if (numeroBloco === 6 && dadosBloco.bloco_6_resultados_e_gestao) {
     console.log('🔄 Processando Bloco 6 com nova estrutura');
     const bloco6 = dadosBloco.bloco_6_resultados_e_gestao;
-    
+
     if (bloco6.perguntas && Array.isArray(bloco6.perguntas)) {
       bloco6.perguntas.forEach((pergunta, index) => {
         const perguntaEstruturada = {
@@ -516,7 +546,7 @@ function createPerguntasEstruturadas(dadosBloco, numeroBloco) {
             dependencias: {}
           }
         };
-        
+
         // Processar dependências se existirem
         if (pergunta.dependencias) {
           Object.keys(pergunta.dependencias).forEach(depKey => {
@@ -530,20 +560,20 @@ function createPerguntasEstruturadas(dadosBloco, numeroBloco) {
             };
           });
         }
-        
+
         console.log(`   → Pergunta criada (nova estrutura):`, perguntaEstruturada);
         perguntas.push(perguntaEstruturada);
       });
-      
+
       return perguntas.sort((a, b) => a.order - b.order);
     }
   }
-  
+
   // Para o Bloco 7, usar a nova estrutura se disponível
   if (numeroBloco === 7 && dadosBloco.bloco_7_aspectos_complementares) {
     console.log('🔄 Processando Bloco 7 com nova estrutura');
     const bloco7 = dadosBloco.bloco_7_aspectos_complementares;
-    
+
     if (bloco7.perguntas && Array.isArray(bloco7.perguntas)) {
       bloco7.perguntas.forEach((pergunta, index) => {
         const perguntaEstruturada = {
@@ -560,7 +590,7 @@ function createPerguntasEstruturadas(dadosBloco, numeroBloco) {
             dependencias: {}
           }
         };
-        
+
         // Processar dependências se existirem
         if (pergunta.dependencias) {
           Object.keys(pergunta.dependencias).forEach(depKey => {
@@ -574,15 +604,15 @@ function createPerguntasEstruturadas(dadosBloco, numeroBloco) {
             };
           });
         }
-        
+
         console.log(`   → Pergunta criada (nova estrutura):`, perguntaEstruturada);
         perguntas.push(perguntaEstruturada);
       });
-      
+
       return perguntas.sort((a, b) => a.order - b.order);
     }
   }
-  
+
   // Mapeamento das perguntas por bloco baseado no estudo de referência (estrutura antiga)
   const perguntasPorBloco = {
     1: [
@@ -643,21 +673,21 @@ function createPerguntasEstruturadas(dadosBloco, numeroBloco) {
   };
 
   const perguntasBloco = perguntasPorBloco[numeroBloco] || [];
-  
+
   perguntasBloco.forEach((pergunta, index) => {
     const valor = dadosBloco[pergunta.campo] || '';
-    
+
     console.log(`📝 Processando pergunta: ${pergunta.campo}, valor: "${valor}", tipo: ${pergunta.type}`);
-    
+
     // Determinar valor correto para checkbox
     let valorCheckbox = '';
     if (pergunta.type === 'checkbox') {
       // Verificar se o valor contém alguma das opções
-      let opcaoEncontrada = pergunta.opcoes.find(opcao => 
+      let opcaoEncontrada = pergunta.opcoes.find(opcao =>
         valor.toLowerCase().includes(opcao.toLowerCase()) ||
         opcao.toLowerCase().includes(valor.toLowerCase())
       );
-      
+
       if (opcaoEncontrada) {
         valorCheckbox = opcaoEncontrada;
       } else if (valor && valor !== 'Não informado no DFD') {
@@ -667,10 +697,10 @@ function createPerguntasEstruturadas(dadosBloco, numeroBloco) {
         // Se não há valor ou é "Não informado no DFD", usar "Não"
         valorCheckbox = pergunta.opcoes.includes('Não') ? 'Não' : pergunta.opcoes[0];
       }
-      
+
       console.log(`   → Checkbox: "${valorCheckbox}" (opções: ${pergunta.opcoes.join(', ')})`);
     }
-    
+
     const perguntaEstruturada = {
       id: `${numeroBloco}_${pergunta.campo}`,
       label: pergunta.label,
@@ -682,7 +712,7 @@ function createPerguntasEstruturadas(dadosBloco, numeroBloco) {
         checkbox: valorCheckbox
       }
     };
-    
+
     console.log(`   → Pergunta criada:`, perguntaEstruturada);
     perguntas.push(perguntaEstruturada);
   });
